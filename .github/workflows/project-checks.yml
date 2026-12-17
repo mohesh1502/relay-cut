@@ -16,9 +16,31 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
       - name: Run project checks
         shell: bash
         run: |
           node --test test.mjs
           node --check main.js
           node --check ui.js
+          npm ci --ignore-scripts --no-fund --no-audit
+          npm run build
+          test -s static/app.js
+          node --check static/app.js
+          test -s static/index.html && test -s static/mark.svg && test -s static/panel.css
+          grep -q 'app.js' static/index.html
+      - name: Save relay-cut-forge-build
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: relay-cut-forge-build
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            static/
+            manifest.yml
+            package.json
+            package-lock.json
+            README.md
