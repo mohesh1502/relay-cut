@@ -32,6 +32,68 @@ jobs:
           node --check static/app.js
           test -s static/index.html && test -s static/mark.svg && test -s static/panel.css
           grep -q 'app.js' static/index.html
+      - name: Exercise the panel with a synthetic read-only Forge bridge
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/replay"
+          source "$RUNNER_TEMP/replay/bin/activate"
+          python -m pip install -q --disable-pip-version-check playwright==1.56.0
+          mkdir "$RUNNER_TEMP/fixture"
+          cp static/index.html static/panel.css static/mark.svg "$RUNNER_TEMP/fixture/"
+          cat > "$RUNNER_TEMP/fixture/mock.js" <<'JS'
+          export const view={getContext:async()=>({extension:{issue:{key:'SHIP-100'}}})}
+          export const requestJira=async(url,opts)=>{
+            window.requests.push([url,opts.method])
+            const key=url.split('?')[0].split('/').pop()
+            const row=window.rows[key]
+            if(!row || window.denied===key) return {ok:false}
+            const fields={summary:row.title,assignee:{displayName:row.owner},
+              status:{statusCategory:{key:'new'}},
+              issuelinks:row.needs.map(key=>({type:{name:'Blocks'},inwardIssue:{key}}))}
+            return {ok:true,json:async()=>({fields})}
+          }
+          JS
+          ./node_modules/.bin/esbuild main.js --bundle "--alias:@forge/bridge=$RUNNER_TEMP/fixture/mock.js" --outfile="$RUNNER_TEMP/fixture/app.js"
+          node --input-type=module -e "import {example} from './example.js'; console.log(JSON.stringify([false,true].map(p=>Object.fromEntries(example(p).graph))))" > "$RUNNER_TEMP/rows.json"
+          python -B - <<'PY'
+          from pathlib import Path
+          from playwright.sync_api import sync_playwright, expect
+          import os,json
+          tmp=Path(os.environ['RUNNER_TEMP'])
+          full,partial=json.loads((tmp/'rows.json').read_text())
+          with sync_playwright() as pw:
+              browser=pw.chromium.launch(channel='chrome')
+              page=browser.new_page(viewport={'width':420,'height':850})
+              page.route('https://panel.invalid/**',lambda route: route.fulfill(path=tmp/'fixture'/route.request.url.split('/')[-1]))
+              errors=[]
+              page.on('pageerror',lambda error:errors.append(str(error)))
+              page.add_init_script("window.requests=[];window.rows="+json.dumps(full))
+              page.goto('https://panel.invalid/index.html')
+              expect(page.locator('h1')).to_have_text('Try SHIP-8 first')
+              expect(page.locator('section p')).to_contain_text('Frees 4 directly')
+              assert len(page.evaluate('requests'))==len(full)
+              page.get_by_text('Simulate done').first.click()
+              page.locator('summary').click()
+              assert 'SHIP-8 assumed done' in page.locator('textarea').input_value()
+              expect(page.locator('h2').first).to_contain_text('5')
+              page.get_by_text('Undo last').click()
+              expect(page.locator('h1')).to_have_text('Try SHIP-8 first')
+              assert len(page.evaluate('requests'))==len(full), 'Simulation triggered a Jira request'
+              page.evaluate('rows => window.rows=rows',partial)
+              page.locator('#refresh').click()
+              expect(page.locator('.warn')).to_have_count(2)
+              assert 'Incomplete view' in page.locator('textarea').input_value()
+              page.evaluate("window.denied='SHIP-100'")
+              page.locator('#refresh').click()
+              expect(page.locator('#panel')).to_contain_text('Could not read this issue')
+              page.evaluate('window.denied=null')
+              page.locator('#refresh').click()
+              expect(page.locator('h1')).to_have_text('Try SHIP-8 first')
+              assert all(method=='GET' and url.startswith('/rest/api/3/issue/SHIP-') for url,method in page.evaluate('requests'))
+              assert not errors, errors
+              print('Panel simulation, undo, partial access, cycle, root denial, recovery and read-only requests passed.')
+              browser.close()
+          PY
       - name: Save relay-cut-forge-build
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
