@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Relay Cut · Jira dependency simulator</title><style>*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,sans-serif;color:#173b38;background:#f4f6f2}main{max-width:850px;margin:auto;padding:clamp(12px,3vw,32px)}
+header,.row,.actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{margin-bottom:20px}header b{font-size:21px;letter-spacing:-1px}#source{margin-right:auto}
+small,footer{color:#516d68;font-size:13px}button{border:1px solid #b6ccc4;border-radius:7px;color:#153e37;background:white;font:600 13px system-ui;padding:9px 13px;cursor:pointer}button:hover{background:#e1f4ca}button:focus-visible{outline:3px solid #de782d}button:disabled{opacity:.55;cursor:wait}
+section{background:#113d37;color:white;padding:22px 24px;border-radius:15px}section strong{color:#c2f88c;font-size:12px;letter-spacing:1.3px;text-transform:uppercase}
+h1{font-weight:600;font-size:clamp(21px,4vw,30px);letter-spacing:-.8px;line-height:1.2;margin:9px 0;overflow-wrap:anywhere}h2{margin:24px 0 9px;font-size:16px}
+p{margin:6px 0}.actions{margin-top:15px}.row{background:white;border-bottom:1px solid #dee7e1;padding:15px}
+.row div{flex:1 1 190px;overflow-wrap:anywhere}.row b,small{display:block}.row button{background:#d2f99c;border-color:#b5dd84}.row button:hover{background:#b7ee65}
+.warn{border-left:4px solid #bb6523;padding:12px;background:#fff2d9;color:#6c360a;margin-top:12px}footer{padding:18px 0}summary{cursor:pointer;font-weight:600;padding:17px 0}textarea{width:100%;padding:12px;font:14px/1.5 system-ui;border:1px solid #bdd4cb;border-radius:7px;color:inherit}
+</style></head>
+<body><main><header><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHJlY3Qgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIiByeD0iOCIgZmlsbD0iIzExM2QzNyIvPjxwYXRoIGQ9Ik03IDEwaDZsNiAxMmg2TTcgMjJoNmw2LTEyaDYiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2JjZjY3NSIgc3Ryb2tlLXdpZHRoPSIzLjUiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L3N2Zz4K" width="32" height="32" alt=""><b>Relay Cut</b><small id="source">Jira · Read only</small><button id="refresh">Refresh</button></header>
+<div id="panel" aria-live="polite">Tracing blockers…</div>
+<footer>Only visible, standard Jira Blocks links are counted. Up to 30 tickets per scan. Simulations stay in this panel.</footer></main>
+<script>(() => {
+  // graph.js
+  function analyse(graph, root, simulated = /* @__PURE__ */ new Set()) {
+    const rows = [], visited = /* @__PURE__ */ new Set(), loops = /* @__PURE__ */ new Set(), missing = /* @__PURE__ */ new Set();
+    function visit(key, path) {
+      if (path.includes(key)) {
+        for (const id of path.slice(path.indexOf(key))) loops.add(id);
+        return;
+      }
+      if (visited.has(key) || simulated.has(key)) return;
+      const item = graph.get(key);
+      if (!item) {
+        missing.add(key);
+        return;
+      }
+      if (item.done) return;
+      visited.add(key);
+      const open = item.needs.filter((id) => !graph.get(id)?.done && !simulated.has(id));
+      rows.push({ ...item, open });
+      for (const id of open) visit(id, [...path, key]);
+    }
+    visit(root, []);
+    for (const row of rows) {
+      row.unlocks = rows.filter((r) => r.open.length === 1 && r.open[0] === row.key).map((r) => r.key);
+      row.waiting = rows.filter((r) => r.open.includes(row.key)).map((r) => r.key);
+    }
+    const ready = rows.filter((r) => !r.open.length && r.key !== root).sort((a, b) => b.unlocks.length - a.unlocks.length || b.waiting.length - a.waiting.length || a.key.localeCompare(b.key));
+    return { rows, ready, loops, unknown: missing.size };
+  }
+
+  // ui.js
+  function el(tag, text, cls = "") {
+    const n = document.createElement(tag);
+    n.textContent = text;
+    n.className = cls;
+    return n;
+  }
+  function button(label, fn) {
+    const b = el("button", label);
+    b.onclick = fn;
+    return b;
+  }
+  function mount(load, demo = false) {
+    const panel = document.getElementById("panel"), refresh = document.getElementById("refresh");
+    let partial = false;
+    if (demo) document.getElementById("source").textContent = "Offline demo \xB7 Synthetic tickets";
+    async function scan() {
+      refresh.disabled = true;
+      panel.textContent = "Tracing blockers\u2026";
+      try {
+        let render = function() {
+          const { rows, ready, loops, unknown } = analyse(graph, root, simulated);
+          const lead = ready[0];
+          const hero = el("section", "");
+          const status = graph.get(root).done ? "Already done" : !rows[0].open.length ? "No visible blockers" : lead ? "Try " + lead.key + " first" : "Review the blocked chain";
+          hero.append(
+            el("strong", root + " / " + (simulated.size ? "What if" : "Current view")),
+            el("h1", status),
+            el("p", lead ? lead.title + " \xB7 " + lead.owner + " \xB7 Frees " + lead.unlocks.length + " directly" : graph.get(root).title)
+          );
+          const tools = el("div", "", "actions");
+          if (simulated.size) {
+            hero.append(el("p", "Simulated done \xB7 " + [...simulated].join(", ")));
+            tools.append(
+              button("Undo last", () => {
+                simulated.delete([...simulated].at(-1));
+                render();
+              }),
+              button("Reset", () => {
+                simulated.clear();
+                render();
+              })
+            );
+          }
+          if (demo) tools.append(button(partial ? "Restore full example" : "Test missing access + cycle", () => {
+            partial = !partial;
+            scan();
+          }));
+          if (tools.childElementCount) hero.append(tools);
+          panel.replaceChildren(hero);
+          if (unknown) panel.append(el("p", unknown + " unresolved link target(s). Access, missing fields or scan limit prevented a complete ranking.", "warn"));
+          if (loops.size) panel.append(el("p", "Circular dependency \xB7 " + [...loops].join(", ") + ". Review these links before assigning work.", "warn"));
+          if (ready.length) panel.append(el("h2", "Ready to tackle \xB7 " + ready.length));
+          function ticket(r, action) {
+            const line = el("div", "", "row"), info = el("div", "");
+            info.append(
+              el("small", r.key + "  /  " + r.owner),
+              el("b", r.title),
+              el("small", action ? r.unlocks.length ? "Frees " + r.unlocks.join(", ") : "Other blockers remain" : "Waiting on " + r.open.map((id) => graph.has(id) ? id : "Unknown").join(", "))
+            );
+            line.append(info);
+            if (action) line.append(button("Simulate done", () => {
+              simulated.add(r.key);
+              render();
+            }));
+            panel.append(line);
+          }
+          for (const r of ready) ticket(r, true);
+          const waiting = rows.filter((r) => r.open.length);
+          if (waiting.length) panel.append(el("h2", "Still waiting \xB7 " + waiting.length));
+          for (const r of waiting) ticket(r, false);
+          const note = el("details", ""), box = el("textarea", "");
+          box.readOnly = true;
+          box.rows = 5;
+          box.setAttribute("aria-label", "Stand-up draft");
+          box.value = [
+            (simulated.size ? "Simulation only \xB7 " + [...simulated].join(", ") + " assumed done. " : "") + root + " \u2014 " + status,
+            ...ready.map((r) => r.owner + " \xB7 " + r.key + " unblocks " + (r.unlocks.join(", ") || "no tickets alone")),
+            loops.size ? "Review cycle involving " + [...loops].join(", ") : "",
+            unknown ? "Incomplete view. Verify unavailable dependencies." : ""
+          ].filter(Boolean).join("\n");
+          note.append(el("summary", "Stand-up draft"), box);
+          panel.append(note);
+        };
+        const { root, graph } = await load(partial);
+        const simulated = /* @__PURE__ */ new Set();
+        render();
+      } catch {
+        panel.textContent = "Could not read this issue. Check Jira access and issue linking, then refresh.";
+      } finally {
+        refresh.disabled = false;
+      }
+    }
+    refresh.onclick = scan;
+    scan();
+  }
+
+  // example.js
+  function example(partial = false) {
+    const graph = /* @__PURE__ */ new Map();
+    function add(id, title, owner, needs = []) {
+      const key = "SHIP-" + id;
+      graph.set(key, { key, title, owner, needs: needs.map((n) => "SHIP-" + n) });
+    }
+    add(100, "Launch the mobile checkout", "Priya", [21, 22, 23, 24, 25]);
+    add(21, "Enable guest orders", "Cleo", [8]);
+    add(22, "Review tax totals", "Mina", [8]);
+    add(23, "Test split payments", "Rey", [8]);
+    add(24, "Verify digital receipts", "May", [8]);
+    add(25, "Update help center", "Ada", partial ? [26, 99] : [26]);
+    add(26, "Approve copy", "Theo", partial ? [25] : []);
+    add(8, "Publish the checkout schema", "Dev");
+    return { root: "SHIP-100", graph };
+  }
+
+  // demo.js
+  mount(example, true);
+})();
+</script></body></html>
+

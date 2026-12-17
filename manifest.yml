@@ -1,0 +1,17 @@
+modules:
+  jira:issuePanel:
+    - key: relay-cut-panel
+      title: Relay Cut
+      icon: resource:panel;mark.svg
+      resource: panel
+resources:
+  - key: panel
+    path: static
+permissions:
+  scopes:
+    - read:jira-work
+app:
+  runtime:
+    name: nodejs24.x
+  # Use forge register to add the real app ID in the staging copy.
+
